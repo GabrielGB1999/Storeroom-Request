@@ -1,0 +1,1 @@
+Nuestro pañol funcionaba a papelitos y a los gritos. Ahora los alumnos piden las herramientas desde el celular, el pañolero toca "Llamar" y en su pantalla aparece TU PEDIDO ESTÁ LISTO. Y si alguien hace un pedido en broma, queda bloqueado. Un solo contenedor, docker compose up, libre y de código abierto.
