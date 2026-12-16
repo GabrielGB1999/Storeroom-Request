@@ -1,3 +1,11 @@
 .env
 __pycache__/
 .pytest_cache/
+
+# brag video: regenerable render output
+brag-output/work/frames/
+brag-output/work/stills/
+brag-output/work/*.wav
+brag-output/work/*.jpg
+brag-output/work/*.png
+brag-output/work/fonts/raw.css
