@@ -85,7 +85,7 @@ Open requests are saved in the `storeroom_data` Docker volume and survive restar
 **Limits (a MAC address cannot be read reliably by a web server):**
 *   The MAC is found only for IPv4 devices on the **same network segment** as the server. Devices behind a router get no MAC ("not available"), and the cookie is the only identifier.
 *   Behind a Wi-Fi router in NAT mode, every phone shows the router's IP and MAC. Once a MAC has been seen with 3 different browser cookies it counts as shared and never blocks anyone, so one prank does not block the whole class. A student who clears cookies 3 times also escapes the MAC match.
-*   After 10 wrong passwords in 10 minutes, an IP gets "429 Too Many Requests" for storekeeper/admin actions until the 10 minutes pass. Behind a NAT router this also locks out the storekeeper for that time.
+*   After 10 wrong passwords in 10 minutes, an IP gets "429 Too Many Requests" for storekeeper/admin actions until the 10 minutes pass. A browser that has logged in correctly once is remembered (a cookie) and is never locked out, even behind a NAT router where students share its IP. **Log in once on each storekeeper and admin device** when you set the app up. Clearing that browser's cookies makes it a new device again.
 *   A student can clear cookies, turn on a private/random Wi-Fi address, or change MAC. Blocking is a deterrent plus a record, not a lock.
 *   MAC and IP are personal data. Tell students that devices are recorded.
 

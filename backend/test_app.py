@@ -18,6 +18,8 @@ def c(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "bans", {})
     monkeypatch.setattr(a, "macs", {})
     monkeypatch.setattr(a, "fails", {})
+    monkeypatch.setattr(a, "trusted", set())
+    monkeypatch.setattr(a, "TRUSTED_FILE", str(tmp_path / "t.json"))
     monkeypatch.setattr(a, "MACS_FILE", str(tmp_path / "m.json"))
     monkeypatch.setattr(a, "ARP_FILE", str(tmp_path / "arp"))
     set_mac(tmp_path, MAC)
@@ -200,3 +202,17 @@ def test_password_guessing_is_limited(c):
     assert c.get("/bans", headers=ADMIN).status_code == 429  # right one too, for now
     a.fails["127.0.0.1"] = [0]  # old failures expire
     assert c.get("/bans", headers=ADMIN).status_code == 200
+
+
+def test_guessing_never_locks_out_a_logged_in_device(c):
+    storekeeper = a.app.test_client()
+    assert storekeeper.get("/get_requests", headers=AUTH).status_code == 200  # first login
+    for _ in range(a.MAX_FAILS):  # a student on the same IP (NAT) guesses
+        c.get("/bans", headers={"X-Auth": "guess"})
+    assert c.get("/bans", headers=ADMIN).status_code == 429  # the guesser is stuck
+    assert storekeeper.get("/get_requests", headers=AUTH).status_code == 200  # we are not
+    assert storekeeper.get("/get_requests", headers={"X-Auth": "no"}).status_code == 401
+    assert a.load(a.TRUSTED_FILE) == [storekeeper.get_cookie("dev").value]  # survives restart
+    # a forged device cookie does not help
+    c.set_cookie("dev", "made-up")
+    assert c.get("/bans", headers=ADMIN).status_code == 429

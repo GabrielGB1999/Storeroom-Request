@@ -1,6 +1,7 @@
 import hmac
 import json
 import os
+import secrets
 import sys
 import threading
 import time
@@ -8,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from flask import Flask, abort, jsonify, request, send_from_directory
+from flask import Flask, abort, after_this_request, jsonify, request, send_from_directory
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
@@ -20,6 +21,7 @@ if "change-me" in (PASSWORD, ADMIN_PASSWORD) or (PASSWORD and PASSWORD == ADMIN_
 DATA_FILE = os.environ.get("DATA_FILE", "/data/requests.json")
 BLOCKS_FILE = os.environ.get("BLOCKS_FILE", os.path.join(os.path.dirname(DATA_FILE), "blocks.json"))
 MACS_FILE = os.path.join(os.path.dirname(BLOCKS_FILE), "macs.json")
+TRUSTED_FILE = os.path.join(os.path.dirname(BLOCKS_FILE), "trusted.json")
 ARP_FILE = "/proc/net/arp"
 COOKIE_AGE = 10 * 365 * 24 * 3600
 # A MAC seen with this many different browser cookies is a shared device (a NAT
@@ -36,6 +38,7 @@ db = {}  # open requests
 bans = {}  # every block ever made, kept forever (unblocking only marks it)
 macs = {}  # mac -> up to SHARED_MAC cookie ids seen with it
 fails = {}  # ip -> times of wrong passwords
+trusted = set()  # device tokens of browsers that logged in correctly once
 
 
 def load(path):
@@ -66,7 +69,10 @@ def text(v):
 def authorized(password):
     ip, t = request.remote_addr, time.time()
     recent = [x for x in fails.get(ip, []) if x > t - FAIL_WINDOW]
-    if len(recent) >= MAX_FAILS:
+    # A browser that already logged in is never locked out: behind a NAT router a
+    # student's guesses share the storekeeper's IP.
+    known = request.cookies.get("dev") in trusted
+    if len(recent) >= MAX_FAILS and not known:
         abort(429)  # even a right password: otherwise guessing just continues
     # The page sends encodeURIComponent(password), so headers stay ASCII-safe.
     # Compare bytes: compare_digest on str raises for non-ASCII text.
@@ -75,6 +81,16 @@ def authorized(password):
         request.headers.get("X-Auth", "").encode(), expected
     )
     fails[ip] = recent if ok else recent + [t]
+    if ok and not known:
+        token = secrets.token_urlsafe(32)
+        with lock:
+            trusted.add(token)
+            save(TRUSTED_FILE, sorted(trusted))
+
+        @after_this_request
+        def remember_device(resp):
+            resp.set_cookie("dev", token, max_age=COOKIE_AGE, httponly=True, samesite="Lax")
+            return resp
     return ok
 
 
@@ -263,6 +279,7 @@ def check_status(req_id):
 db.update(load(DATA_FILE))
 bans.update(load(BLOCKS_FILE))
 macs.update(load(MACS_FILE))
+trusted.update(load(TRUSTED_FILE))
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=6868)  # dev only; Docker uses waitress
