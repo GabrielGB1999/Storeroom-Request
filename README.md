@@ -25,7 +25,7 @@ A lightweight, containerized web application designed to streamline the process 
 ## ⚙️ Configuration
 
 ### 1. Set the Storekeeper password
-Create a file named `.env` next to `docker-compose.yml`:
+Copy `.env.example` to `.env` (next to `docker-compose.yml`) and set your password:
 ```
 STOREKEEPER_PASSWORD=choose-a-strong-password
 ```
