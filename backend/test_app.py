@@ -16,6 +16,9 @@ def c(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "BLOCKS_FILE", str(tmp_path / "b.json"))
     monkeypatch.setattr(a, "db", {})
     monkeypatch.setattr(a, "bans", {})
+    monkeypatch.setattr(a, "macs", {})
+    monkeypatch.setattr(a, "fails", {})
+    monkeypatch.setattr(a, "MACS_FILE", str(tmp_path / "m.json"))
     monkeypatch.setattr(a, "ARP_FILE", str(tmp_path / "arp"))
     set_mac(tmp_path, MAC)
     return a.app.test_client()
@@ -161,7 +164,6 @@ def test_old_request_without_device_info_blocks_nobody_else(c, tmp_path):
     for k in ("sid", "ip", "mac"):
         del a.db[rid][k]  # a request saved before this feature existed
     c.post("/block", json=dict(id=rid), headers=AUTH)
-    set_mac(tmp_path, "11:22:33:44:55:66")
     (tmp_path / "arp").write_text(ARP.format(""))  # and a client with no MAC at all
     assert a.app.test_client().post("/submit_request", json=GOOD).status_code == 200
 
@@ -170,3 +172,31 @@ def test_bad_cookie_is_replaced(c):
     c.set_cookie("sid", "<script>")
     c.post("/submit_request", json=GOOD)
     assert c.get("/get_requests", headers=AUTH).json[0]["sid"] != "<script>"
+
+
+def test_shared_mac_does_not_block_the_whole_class(c):
+    block_one(c)  # cookie 1 on MAC
+    # a second student behind the same NAT router: blocked (cannot tell yet)
+    assert a.app.test_client().post("/submit_request", json=GOOD).status_code == 403
+    # a third distinct cookie: the MAC is shared, so MAC no longer blocks
+    assert a.app.test_client().post("/submit_request", json=GOOD).status_code == 200
+    assert a.app.test_client().post("/submit_request", json=GOOD).status_code == 200
+    # the prankster's own cookie is still blocked
+    assert c.post("/submit_request", json=GOOD).status_code == 403
+    assert len(a.load(a.MACS_FILE)[MAC]) == a.SHARED_MAC  # capped and saved
+
+
+def test_me_ignores_mac(c):
+    block_one(c)
+    other = a.app.test_client()  # e.g. the storekeeper's screen on the same Wi-Fi
+    assert other.get("/me").json["blocked"] is False
+    assert c.get("/me").json["blocked"] is True
+
+
+def test_password_guessing_is_limited(c):
+    for _ in range(a.MAX_FAILS):
+        assert c.get("/bans", headers={"X-Auth": "guess"}).status_code == 401
+    assert c.get("/bans", headers={"X-Auth": "guess"}).status_code == 429
+    assert c.get("/bans", headers=ADMIN).status_code == 429  # right one too, for now
+    a.fails["127.0.0.1"] = [0]  # old failures expire
+    assert c.get("/bans", headers=ADMIN).status_code == 200

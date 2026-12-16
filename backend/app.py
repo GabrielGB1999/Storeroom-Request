@@ -3,11 +3,12 @@ import json
 import os
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, abort, jsonify, request, send_from_directory
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
@@ -18,8 +19,14 @@ if "change-me" in (PASSWORD, ADMIN_PASSWORD) or (PASSWORD and PASSWORD == ADMIN_
     sys.exit("Set different, real STOREKEEPER_PASSWORD and ADMIN_PASSWORD in .env")
 DATA_FILE = os.environ.get("DATA_FILE", "/data/requests.json")
 BLOCKS_FILE = os.environ.get("BLOCKS_FILE", os.path.join(os.path.dirname(DATA_FILE), "blocks.json"))
+MACS_FILE = os.path.join(os.path.dirname(BLOCKS_FILE), "macs.json")
 ARP_FILE = "/proc/net/arp"
 COOKIE_AGE = 10 * 365 * 24 * 3600
+# A MAC seen with this many different browser cookies is a shared device (a NAT
+# Wi-Fi router), so it never blocks anyone. A student who clears cookies this
+# many times also escapes the MAC match: the cookie is then the only identifier.
+SHARED_MAC = 3
+MAX_FAILS, FAIL_WINDOW = 10, 600  # wrong passwords per IP per 10 minutes
 MAX_REQUESTS = 500
 MAX_TEXT = 100
 MAX_TOOLS = 50
@@ -27,6 +34,8 @@ MAX_TOOLS = 50
 lock = threading.Lock()  # waitress runs several threads
 db = {}  # open requests
 bans = {}  # every block ever made, kept forever (unblocking only marks it)
+macs = {}  # mac -> up to SHARED_MAC cookie ids seen with it
+fails = {}  # ip -> times of wrong passwords
 
 
 def load(path):
@@ -55,12 +64,18 @@ def text(v):
 
 
 def authorized(password):
+    ip, t = request.remote_addr, time.time()
+    recent = [x for x in fails.get(ip, []) if x > t - FAIL_WINDOW]
+    if len(recent) >= MAX_FAILS:
+        abort(429)  # even a right password: otherwise guessing just continues
     # The page sends encodeURIComponent(password), so headers stay ASCII-safe.
     # Compare bytes: compare_digest on str raises for non-ASCII text.
     expected = quote(password, safe="!*'()").encode()
-    return bool(password) and hmac.compare_digest(
+    ok = bool(password) and hmac.compare_digest(
         request.headers.get("X-Auth", "").encode(), expected
     )
+    fails[ip] = recent if ok else recent + [t]
+    return ok
 
 
 def mac_of(ip):
@@ -82,7 +97,7 @@ def mac_of(ip):
 def valid_sid(v):
     try:
         return str(uuid.UUID(v))
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError):
         return None
 
 
@@ -91,7 +106,8 @@ def find_ban(sid, mac):
     DHCP hands the same address to someone else later."""
     for b in bans.values():
         if not b["unblocked_at"] and (
-            (sid and b["sid"] == sid) or (mac and b["mac"] == mac)
+            (sid and b["sid"] == sid)
+            or (mac and b["mac"] == mac and len(macs.get(mac, [])) < SHARED_MAC)
         ):
             return b
 
@@ -122,6 +138,10 @@ def submit_request():
     ip = request.remote_addr
     mac = mac_of(ip)
     with lock:
+        seen = macs.setdefault(mac, []) if mac else []
+        if mac and sid not in seen and len(seen) < SHARED_MAC:
+            seen.append(sid)
+            save(MACS_FILE, macs)
         ban = find_ban(sid, mac)
         if ban:
             return jsonify(error="Blocked", ban=public(ban)), 403
@@ -139,7 +159,9 @@ def submit_request():
 @app.get("/me")
 def me():
     with lock:
-        ban = find_ban(valid_sid(request.cookies.get("sid")), mac_of(request.remote_addr))
+        # Cookie only: a device that never sent a request (the storekeeper's
+        # screen on the same Wi-Fi) must not be covered. MAC is checked on submit.
+        ban = find_ban(valid_sid(request.cookies.get("sid")), None)
     return jsonify(blocked=bool(ban), ban=ban and public(ban))
 
 
@@ -240,6 +262,7 @@ def check_status(req_id):
 
 db.update(load(DATA_FILE))
 bans.update(load(BLOCKS_FILE))
+macs.update(load(MACS_FILE))
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=6868)  # dev only; Docker uses waitress
