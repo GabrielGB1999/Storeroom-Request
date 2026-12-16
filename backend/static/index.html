@@ -78,13 +78,25 @@
     <div id="storekeeper-dashboard" class="container hidden">
         <div class="dashboard-header">
             <h2>Active Request</h2>
+            <button class="btn-danger" onclick="clearAll()">Clear all</button>
             <button class="btn-secondary" onclick="logoutStorekeeper()">Exit</button>
         </div>
         <div id="requests-grid" class="grid">
             <!-- Requests will be injected here -->
         </div>
     </div>
-	
+
+    <!-- Blocked user: covers everything, no way out -->
+    <div id="blocked-overlay" class="overlay hidden">
+        <div class="status-box">
+            <h2 style="color: var(--error)">You are blocked</h2>
+            <p>Your request was marked as a prank. Go to administration and give them this information to be unblocked:</p>
+            <p><strong>Block ID:</strong> <span id="b-id"></span></p>
+            <p><strong>MAC:</strong> <span id="b-mac"></span></p>
+            <p><strong>IP:</strong> <span id="b-ip"></span></p>
+        </div>
+    </div>
+
 	 <div class="copyright-text">
         	&copy; Created by Gabriel1999. Deployed under GNU V3.0 by YOURNAME
     </div>

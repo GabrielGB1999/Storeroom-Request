@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Storeroom Admin</title>
+    <link href="https://fonts.googleapis.com/css?family=Roboto:300,400,500" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <nav class="navbar"><div class="nav-title">Storeroom Admin: blocked users</div></nav>
+
+    <div id="login" class="container">
+        <div class="card login-card">
+            <h2>Administration</h2>
+            <div class="input-group">
+                <input type="password" id="pass" placeholder=" ">
+                <label>Admin password</label>
+            </div>
+            <button class="btn-primary" onclick="load()">Log In</button>
+            <p id="error" class="error-msg"></p>
+        </div>
+    </div>
+
+    <div id="bans" class="container hidden">
+        <div id="grid" class="grid"></div>
+    </div>
+
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const when = t => t ? new Date(t).toLocaleString() : '';
+const headers = () => ({ 'Content-Type': 'application/json', 'X-Auth': encodeURIComponent(document.getElementById('pass').value) });
+
+async function load() {
+    const res = await fetch('/bans', { headers: headers() });
+    if (!res.ok) { document.getElementById('error').innerText = "Invalid Password"; return; }
+    document.getElementById('login').classList.add('hidden');
+    document.getElementById('bans').classList.remove('hidden');
+    const bans = await res.json();
+    document.getElementById('grid').innerHTML = bans.length ? bans.map(b => `
+        <div class="req-box ${b.unblocked_at ? 'ready' : ''}">
+            <h3>${esc(b.id)} ${b.unblocked_at ? '(unblocked ' + esc(when(b.unblocked_at)) + ')' : '(BLOCKED)'}</h3>
+            <p><strong>Name:</strong> ${esc(b.name)}</p>
+            <p><strong>Course:</strong> ${esc(b.course)}</p>
+            <p><strong>Supervisor:</strong> ${esc(b.supervisor)}</p>
+            <p><strong>Tools asked:</strong></p>
+            <ul>${b.tools.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+            <hr>
+            <p><strong>IP:</strong> ${esc(b.ip)}</p>
+            <p><strong>MAC:</strong> ${esc(b.mac) || 'not available'}</p>
+            <p><strong>Browser cookie:</strong> ${esc(b.sid)}</p>
+            <p><strong>Requested:</strong> ${esc(when(b.at))}</p>
+            <p><strong>Blocked:</strong> ${esc(when(b.blocked_at))}</p>
+            ${b.unblocked_at ? '' : `<div class="req-actions"><button class="btn-secondary" onclick="unblock('${esc(b.id)}')">Unblock</button></div>`}
+        </div>`).join('') : '<p>Nobody has been blocked.</p>';
+}
+
+async function unblock(id) {
+    if (!confirm("Unblock " + id + "?")) return;
+    const res = await fetch('/unblock', { method: 'POST', headers: headers(), body: JSON.stringify({ id }) });
+    if (!res.ok) alert("Unblock failed, try again");
+    load();
+}
+</script>
+</body>
+</html>
