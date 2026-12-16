@@ -2,10 +2,12 @@ services:
   storeroom:
     build: ./backend
     container_name: storeroom
-    ports:
-      - "6868:6868"
+    # Host networking: the server must see each student's real IP and the host's
+    # ARP table to record their MAC. Linux only. The app listens on port 6868.
+    network_mode: host
     environment:
       STOREKEEPER_PASSWORD: ${STOREKEEPER_PASSWORD:?Set STOREKEEPER_PASSWORD in a .env file}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in a .env file}
     volumes:
       - storeroom_data:/data
     restart: always

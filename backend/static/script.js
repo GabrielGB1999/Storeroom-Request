@@ -71,6 +71,11 @@ async function submitRequest() {
             body: JSON.stringify({ name, course, supervisor, tools: toolsArray })
         });
 
+        if (response.status === 403) {
+            overlay.classList.add('hidden');
+            showBlocked((await response.json()).ban);
+            return;
+        }
         if (!response.ok) {
             if (response.status === 400) {
                 overlay.classList.add('hidden');
@@ -114,6 +119,7 @@ async function checkWorkerStatus() {
         const resetBtn = document.getElementById('reset-worker-btn');
 
         if (res.status === 404) {
+            if (await checkBlocked()) return; // the storekeeper blocked this request
             // Cleared by the storekeeper, or lost in a restart: we can't tell which.
             statusMsg.innerText = "REQUEST CLOSED. If you did not get your tools, send it again.";
             statusMsg.style.color = "#333";
@@ -189,12 +195,24 @@ async function fetchRequests() {
                     : `<span style="color:var(--secondary); font-weight:bold; padding: 10px 0;">CALLED</span>`}
                     
                     <button class="btn-danger" onclick="updateStatus('${esc(req.id)}', 'fulfilled')">Clear</button>
+                    <button class="btn-danger" onclick="blockRequest('${esc(req.id)}')">Block</button>
                 </div>
             </div>
         `).join('');
     } catch (error) {
         console.error("Storekeeper fetch error:", error);
     }
+}
+
+async function blockRequest(id) {
+    if (!confirm("Block this user as a prank? Only administration can unblock them.")) return;
+    const res = await fetch(`${API_URL}/block`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ id })
+    });
+    if (!res.ok && res.status !== 404) alert("Block failed, try again");
+    fetchRequests();
 }
 
 async function clearAll() {
@@ -226,3 +244,25 @@ if (savedReqId) {
     document.getElementById('status-message').innerText = "Request Sent";
     pollInterval = setInterval(checkWorkerStatus, 2000);
 }
+
+// --- Blocked users ---
+function showBlocked(ban) {
+    clearInterval(pollInterval);
+    localStorage.removeItem('reqId');
+    document.getElementById('b-id').textContent = ban.id;
+    document.getElementById('b-mac').textContent = ban.mac || "not available";
+    document.getElementById('b-ip').textContent = ban.ip || "not available";
+    document.getElementById('blocked-overlay').classList.remove('hidden');
+}
+
+async function checkBlocked() {
+    try {
+        const data = await (await fetch(`${API_URL}/me`)).json();
+        if (data.blocked) showBlocked(data.ban);
+        return data.blocked;
+    } catch (e) {
+        return false;
+    }
+}
+
+checkBlocked();

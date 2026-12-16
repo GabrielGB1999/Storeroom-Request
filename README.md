@@ -24,12 +24,13 @@ A lightweight, containerized web application designed to streamline the process 
 
 ## ⚙️ Configuration
 
-### 1. Set the Storekeeper password
-Copy `.env.example` to `.env` (next to `docker-compose.yml`) and set your password:
+### 1. Set the passwords
+Copy `.env.example` to `.env` (next to `docker-compose.yml`) and set two **different** passwords:
 ```
 STOREKEEPER_PASSWORD=choose-a-strong-password
+ADMIN_PASSWORD=choose-another-one
 ```
-The password is checked by the server on every storekeeper action. The app will not start without it.
+The server checks them on every action. The storekeeper can block users; only the admin can unblock them. The app will not start without both.
 
 ### 2. Open the port (If running on a Linux Server)
 The app uses one port: **6868** (page and API together).
@@ -56,7 +57,7 @@ sudo firewall-cmd --reload
     ```bash
     docker compose up --build -d
     ```
-3.  Check the status with `docker ps`. You should see `storeroom` on port 6868.
+3.  Check the status with `docker ps`. You should see `storeroom` running (it listens on port 6868 of the server; the container uses host networking, so Linux is required).
 
 Open requests are saved in the `storeroom_data` Docker volume and survive restarts.
 
@@ -72,6 +73,19 @@ Open requests are saved in the `storeroom_data` Docker volume and survive restar
 1.  Open `http://<SERVER_IP>:6868` and click **"StoreKeeper"**.
 2.  Log in with the password from your `.env` file.
 3.  When a request arrives, gather the tools, click **"Call Worker"**, and click **"Clear"** when they pick them up.
+
+## 🚫 Anti-prank blocking
+
+*   Every request records the student's **IP**, their **MAC address** and a **browser cookie ID** (set when they send the request).
+*   The storekeeper presses **Block** on a prank request. It is saved forever (request, IP, MAC, cookie ID, times) under a block ID such as `B0001`, and removed from the queue.
+*   The blocked student sees a "You are blocked" screen with the block ID, MAC and IP. They are blocked if their **cookie or MAC** matches. The IP is recorded for identification but is not used to block, because DHCP reuses addresses.
+*   Administration opens `http://<SERVER_IP>:6868/admin.html`, logs in with `ADMIN_PASSWORD`, finds the block ID the student gives them, reads what was requested, and presses **Unblock**. Unblocked records stay in the list as history.
+*   Blocks live in the `storeroom_data` Docker volume. `docker compose down -v` deletes them.
+
+**Limits (a MAC address cannot be read reliably by a web server):**
+*   The MAC is found only for IPv4 devices on the **same network segment** as the server. Behind a router or Wi-Fi extension that routes, the MAC shown is the router's, and the cookie is then the only identifier. The block screen shows "not available" if there is no MAC.
+*   A student can clear cookies, turn on a private/random Wi-Fi address, or change MAC. Blocking is a deterrent plus a record, not a lock.
+*   MAC and IP are personal data. Tell students that devices are recorded.
 
 ## 🧪 Tests
 ```bash

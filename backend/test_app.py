@@ -3,14 +3,26 @@ import pytest
 
 GOOD = dict(name="Ann", course="Mech", supervisor="Bob", tools=["hammer"])
 AUTH = {"X-Auth": "pw"}
+ADMIN = {"X-Auth": "admin"}
+MAC = "aa:bb:cc:dd:ee:ff"
+ARP = "IP address       HW type     Flags       HW address            Mask     Device\n{}\n"
 
 
 @pytest.fixture
 def c(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "PASSWORD", "pw")
+    monkeypatch.setattr(a, "ADMIN_PASSWORD", "admin")
     monkeypatch.setattr(a, "DATA_FILE", str(tmp_path / "r.json"))
+    monkeypatch.setattr(a, "BLOCKS_FILE", str(tmp_path / "b.json"))
     monkeypatch.setattr(a, "db", {})
+    monkeypatch.setattr(a, "bans", {})
+    monkeypatch.setattr(a, "ARP_FILE", str(tmp_path / "arp"))
+    set_mac(tmp_path, MAC)
     return a.app.test_client()
+
+
+def set_mac(tmp_path, mac):
+    (tmp_path / "arp").write_text(ARP.format(f"127.0.0.1 0x1 0x2 {mac} * eth0"))
 
 
 def test_full_flow(c):
@@ -43,7 +55,7 @@ def test_bad_payload(c, bad):
 def test_survives_restart(c):
     rid = c.post("/submit_request", json=GOOD).json["id"]
     a.db.clear()
-    a.db.update(a.load())  # what happens at startup
+    a.db.update(a.load(a.DATA_FILE))  # what happens at startup
     assert a.db[rid]["name"] == "Ann"
 
 
@@ -65,3 +77,96 @@ def test_clear_all(c):
     assert c.post("/clear_all").status_code == 401
     assert c.post("/clear_all", headers=AUTH).status_code == 200
     assert c.get("/get_requests", headers=AUTH).json == []
+
+
+def test_records_ip_mac_cookie(c):
+    r = c.post("/submit_request", json=GOOD)
+    assert "sid=" in r.headers["Set-Cookie"] and "HttpOnly" in r.headers["Set-Cookie"]
+    req = c.get("/get_requests", headers=AUTH).json[0]
+    assert (req["ip"], req["mac"]) == ("127.0.0.1", MAC)
+    assert req["sid"] == c.get_cookie("sid").value
+
+
+def test_mac_of_parsing(tmp_path, monkeypatch):
+    f = tmp_path / "arp"
+    f.write_text(ARP.format("10.0.0.5 0x1 0x0 00:00:00:00:00:00 * eth0\n10.0.0.6 0x1 0x2 " + MAC + " * eth0"))
+    monkeypatch.setattr(a, "ARP_FILE", str(f))
+    assert a.mac_of("10.0.0.6") == MAC
+    assert a.mac_of("10.0.0.5") is None  # incomplete entry
+    assert a.mac_of("10.0.0.9") is None
+    monkeypatch.setattr(a, "ARP_FILE", str(tmp_path / "missing"))
+    assert a.mac_of("10.0.0.6") is None
+
+
+def block_one(c):
+    rid = c.post("/submit_request", json=GOOD).json["id"]
+    r = c.post("/block", json=dict(id=rid), headers=AUTH)
+    assert r.status_code == 200
+    return rid, r.json["ban"]
+
+
+def test_block_flow(c, tmp_path):
+    rid, ban = block_one(c)
+    assert ban == dict(id="B0001", mac=MAC, ip="127.0.0.1")
+    assert c.get("/get_requests", headers=AUTH).json == []  # left the queue
+    # same browser: told it is blocked, cannot submit
+    assert c.get("/me").json == dict(blocked=True, ban=ban)
+    r = c.post("/submit_request", json=GOOD)
+    assert (r.status_code, r.json["ban"]) == (403, ban)
+    # cleared cookies, same MAC: still blocked
+    assert a.app.test_client().post("/submit_request", json=GOOD).status_code == 403
+    # new browser and new MAC: not blocked (IP alone does not block)
+    set_mac(tmp_path, "11:22:33:44:55:66")
+    assert a.app.test_client().post("/submit_request", json=GOOD).status_code == 200
+    # old cookie on a new MAC: still blocked
+    assert c.post("/submit_request", json=GOOD).status_code == 403
+    # the permanent record says what happened
+    saved = a.load(a.BLOCKS_FILE)["B0001"]
+    assert saved["name"] == "Ann" and saved["tools"] == ["hammer"] and saved["mac"] == MAC
+    assert saved["sid"] == c.get_cookie("sid").value and saved["request_id"] == rid
+
+
+def test_block_and_unblock_need_the_right_password(c):
+    rid = c.post("/submit_request", json=GOOD).json["id"]
+    assert c.post("/block", json=dict(id=rid)).status_code == 401
+    block_one(c)
+    assert c.get("/bans", headers=AUTH).status_code == 401  # storekeeper is not admin
+    assert c.post("/unblock", json=dict(id="B0001"), headers=AUTH).status_code == 401
+    assert c.post("/unblock", json=dict(id="B0001")).status_code == 401
+
+
+def test_unblock_keeps_history(c):
+    block_one(c)
+    assert c.post("/unblock", json=dict(id="B0001"), headers=ADMIN).status_code == 200
+    assert c.post("/unblock", json=dict(id="nope"), headers=ADMIN).status_code == 404
+    assert c.get("/me").json["blocked"] is False
+    assert c.post("/submit_request", json=GOOD).status_code == 200
+    bans = c.get("/bans", headers=ADMIN).json
+    assert bans[0]["id"] == "B0001" and bans[0]["unblocked_at"]
+
+
+def test_second_block_of_same_person_reuses_the_ban(c):
+    block_one(c)
+    c.post("/unblock", json=dict(id="B0001"), headers=ADMIN)
+    r1 = c.post("/submit_request", json=GOOD).json["id"]
+    r2 = c.post("/submit_request", json=GOOD).json["id"]
+    assert c.post("/block", json=dict(id=r1), headers=AUTH).json["ban"]["id"] == "B0002"
+    # r2 is the same person, now blocked: it is just removed, no second record
+    assert c.post("/block", json=dict(id=r2), headers=AUTH).json["ban"]["id"] == "B0002"
+    assert len(a.bans) == 2 and c.get("/get_requests", headers=AUTH).json == []
+
+
+def test_old_request_without_device_info_blocks_nobody_else(c, tmp_path):
+    rid = c.post("/submit_request", json=GOOD).json["id"]
+    for k in ("sid", "ip", "mac"):
+        del a.db[rid][k]  # a request saved before this feature existed
+    c.post("/block", json=dict(id=rid), headers=AUTH)
+    set_mac(tmp_path, "11:22:33:44:55:66")
+    (tmp_path / "arp").write_text(ARP.format(""))  # and a client with no MAC at all
+    assert a.app.test_client().post("/submit_request", json=GOOD).status_code == 200
+
+
+def test_bad_cookie_is_replaced(c):
+    c.set_cookie("sid", "<script>")
+    c.post("/submit_request", json=GOOD)
+    assert c.get("/get_requests", headers=AUTH).json[0]["sid"] != "<script>"

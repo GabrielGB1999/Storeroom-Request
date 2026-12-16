@@ -1,9 +1,10 @@
 import hmac
 import json
 import os
-import threading
 import sys
+import threading
 import uuid
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -11,30 +12,40 @@ from flask import Flask, jsonify, request, send_from_directory
 app = Flask(__name__, static_folder="static", static_url_path="")
 
 PASSWORD = os.environ.get("STOREKEEPER_PASSWORD", "")
-if PASSWORD == "change-me":  # the .env.example value
-    sys.exit("Set a real STOREKEEPER_PASSWORD in .env")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")  # only admin can unblock
+# "change-me" is the .env.example value
+if "change-me" in (PASSWORD, ADMIN_PASSWORD) or (PASSWORD and PASSWORD == ADMIN_PASSWORD):
+    sys.exit("Set different, real STOREKEEPER_PASSWORD and ADMIN_PASSWORD in .env")
 DATA_FILE = os.environ.get("DATA_FILE", "/data/requests.json")
+BLOCKS_FILE = os.environ.get("BLOCKS_FILE", os.path.join(os.path.dirname(DATA_FILE), "blocks.json"))
+ARP_FILE = "/proc/net/arp"
+COOKIE_AGE = 10 * 365 * 24 * 3600
 MAX_REQUESTS = 500
 MAX_TEXT = 100
 MAX_TOOLS = 50
 
 lock = threading.Lock()  # waitress runs several threads
-db = {}
+db = {}  # open requests
+bans = {}  # every block ever made, kept forever (unblocking only marks it)
 
 
-def load():
+def load(path):
     try:
-        with open(DATA_FILE) as f:
+        with open(path) as f:
             return json.load(f)
     except FileNotFoundError:
         return {}
 
 
-def save():
-    tmp = DATA_FILE + ".tmp"
+def save(path, data):
+    tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(db, f)
-    os.replace(tmp, DATA_FILE)  # atomic: never a half-written file
+        json.dump(data, f)
+    os.replace(tmp, path)  # atomic: never a half-written file
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def text(v):
@@ -43,13 +54,50 @@ def text(v):
         return v.strip()
 
 
-def is_storekeeper():
+def authorized(password):
     # The page sends encodeURIComponent(password), so headers stay ASCII-safe.
     # Compare bytes: compare_digest on str raises for non-ASCII text.
-    expected = quote(PASSWORD, safe="!*'()").encode()
-    return bool(PASSWORD) and hmac.compare_digest(
+    expected = quote(password, safe="!*'()").encode()
+    return bool(password) and hmac.compare_digest(
         request.headers.get("X-Auth", "").encode(), expected
     )
+
+
+def mac_of(ip):
+    """MAC of a client from the kernel ARP table, or None.
+
+    shortcut: only works for IPv4 clients on the same LAN segment as the server,
+    and the container must use host networking. A router in between shows its own MAC.
+    """
+    try:
+        with open(ARP_FILE) as f:
+            for line in f.read().splitlines()[1:]:
+                p = line.split()
+                if len(p) > 3 and p[0] == ip and p[3] != "00:00:00:00:00:00":
+                    return p[3]
+    except OSError:
+        pass
+
+
+def valid_sid(v):
+    try:
+        return str(uuid.UUID(v))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def find_ban(sid, mac):
+    """Active block for this browser cookie or this MAC. IP alone is not used:
+    DHCP hands the same address to someone else later."""
+    for b in bans.values():
+        if not b["unblocked_at"] and (
+            (sid and b["sid"] == sid) or (mac and b["mac"] == mac)
+        ):
+            return b
+
+
+def public(ban):
+    return {k: ban[k] for k in ("id", "mac", "ip")}
 
 
 @app.route("/")
@@ -70,19 +118,34 @@ def submit_request():
     tools = [text(t) for t in tools]
     if None in tools:
         return jsonify(error="Invalid tool"), 400
+    sid = valid_sid(request.cookies.get("sid")) or str(uuid.uuid4())
+    ip = request.remote_addr
+    mac = mac_of(ip)
     with lock:
+        ban = find_ban(sid, mac)
+        if ban:
+            return jsonify(error="Blocked", ban=public(ban)), 403
         if len(db) >= MAX_REQUESTS:
             return jsonify(error="Queue full"), 429
         req_id = str(uuid.uuid4())
         db[req_id] = dict(id=req_id, name=name, course=course, supervisor=sup,
-                          tools=tools, status="pending")
-        save()
-    return jsonify(id=req_id, message="Request received"), 200
+                          tools=tools, status="pending", sid=sid, ip=ip, mac=mac, at=now())
+        save(DATA_FILE, db)
+    resp = jsonify(id=req_id, message="Request received")
+    resp.set_cookie("sid", sid, max_age=COOKIE_AGE, httponly=True, samesite="Lax")
+    return resp, 200
+
+
+@app.get("/me")
+def me():
+    with lock:
+        ban = find_ban(valid_sid(request.cookies.get("sid")), mac_of(request.remote_addr))
+    return jsonify(blocked=bool(ban), ban=ban and public(ban))
 
 
 @app.get("/get_requests")
 def get_requests():
-    if not is_storekeeper():
+    if not authorized(PASSWORD):
         return jsonify(error="Unauthorized"), 401
     with lock:
         return jsonify(list(db.values())), 200
@@ -90,7 +153,7 @@ def get_requests():
 
 @app.post("/update_status")
 def update_status():
-    if not is_storekeeper():
+    if not authorized(PASSWORD):
         return jsonify(error="Unauthorized"), 401
     data = request.get_json(silent=True) or {}
     req_id, status = data.get("id"), data.get("status")
@@ -103,17 +166,65 @@ def update_status():
             del db[req_id]
         else:
             db[req_id]["status"] = status
-        save()
+        save(DATA_FILE, db)
     return jsonify(message="Status updated"), 200
+
+
+@app.post("/block")
+def block():
+    if not authorized(PASSWORD):
+        return jsonify(error="Unauthorized"), 401
+    data = request.get_json(silent=True) or {}
+    with lock:
+        r = db.get(data.get("id"))
+        if r is None:
+            return jsonify(error="Request not found"), 404
+        # Already blocked (same person, another open request): just clear this one.
+        ban = find_ban(r.get("sid"), r.get("mac"))
+        if not ban:
+            bid = f"B{len(bans) + 1:04d}"  # records are never deleted, so this is unique
+            bans[bid] = dict(
+                id=bid, request_id=r["id"], name=r["name"], course=r["course"],
+                supervisor=r["supervisor"], tools=r["tools"], sid=r.get("sid"),
+                ip=r.get("ip"), mac=r.get("mac"), at=r.get("at"),
+                blocked_at=now(), unblocked_at=None,
+            )
+            ban = bans[bid]
+            save(BLOCKS_FILE, bans)  # evidence first: a crash here only leaves a harmless extra request
+        del db[r["id"]]
+        save(DATA_FILE, db)
+    return jsonify(ban=public(ban)), 200
+
+
+@app.get("/bans")
+def list_bans():
+    if not authorized(ADMIN_PASSWORD):
+        return jsonify(error="Unauthorized"), 401
+    with lock:
+        return jsonify(sorted(bans.values(), key=lambda b: b["blocked_at"], reverse=True))
+
+
+@app.post("/unblock")
+def unblock():
+    if not authorized(ADMIN_PASSWORD):
+        return jsonify(error="Unauthorized"), 401
+    data = request.get_json(silent=True) or {}
+    with lock:
+        ban = bans.get(data.get("id"))
+        if ban is None:
+            return jsonify(error="Block not found"), 404
+        ban["unblocked_at"] = ban["unblocked_at"] or now()
+        save(BLOCKS_FILE, bans)
+    return jsonify(message="Unblocked"), 200
 
 
 @app.post("/clear_all")
 def clear_all():
-    if not is_storekeeper():
+    if not authorized(PASSWORD):
         return jsonify(error="Unauthorized"), 401
     with lock:
         db.clear()
-        save()
+        save(DATA_FILE, db)
     return jsonify(message="Cleared"), 200
 
 
@@ -127,7 +238,8 @@ def check_status(req_id):
     return jsonify(status=req["status"]), 200
 
 
-db.update(load())
+db.update(load(DATA_FILE))
+bans.update(load(BLOCKS_FILE))
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=6868)  # dev only; Docker uses waitress
