@@ -75,7 +75,7 @@ Open requests are saved in the `storeroom_data` Docker volume and survive restar
 
 ## 🧪 Tests
 ```bash
-cd backend && pip install -r requirements.txt && pytest
+cd backend && pip install -r requirements-dev.txt && pytest
 ```
 
 ## 🔧 Troubleshooting

@@ -2,13 +2,17 @@ import hmac
 import json
 import os
 import threading
+import sys
 import uuid
+from urllib.parse import quote
 
 from flask import Flask, jsonify, request, send_from_directory
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
 PASSWORD = os.environ.get("STOREKEEPER_PASSWORD", "")
+if PASSWORD == "change-me":  # the .env.example value
+    sys.exit("Set a real STOREKEEPER_PASSWORD in .env")
 DATA_FILE = os.environ.get("DATA_FILE", "/data/requests.json")
 MAX_REQUESTS = 500
 MAX_TEXT = 100
@@ -40,8 +44,11 @@ def text(v):
 
 
 def is_storekeeper():
+    # The page sends encodeURIComponent(password), so headers stay ASCII-safe.
+    # Compare bytes: compare_digest on str raises for non-ASCII text.
+    expected = quote(PASSWORD, safe="!*'()").encode()
     return bool(PASSWORD) and hmac.compare_digest(
-        request.headers.get("X-Auth", ""), PASSWORD
+        request.headers.get("X-Auth", "").encode(), expected
     )
 
 
@@ -100,13 +107,22 @@ def update_status():
     return jsonify(message="Status updated"), 200
 
 
+@app.post("/clear_all")
+def clear_all():
+    if not is_storekeeper():
+        return jsonify(error="Unauthorized"), 401
+    with lock:
+        db.clear()
+        save()
+    return jsonify(message="Cleared"), 200
+
+
 @app.get("/check_status/<req_id>")
 def check_status(req_id):
     with lock:
         req = db.get(req_id)
     if req is None:
-        # Fulfilled, or lost in a restart: the worker's page tells them apart by
-        # nothing, so say "gone" and let the page explain.
+        # Cleared by the storekeeper, or lost in a restart: the server can't tell which.
         return jsonify(status="gone"), 404
     return jsonify(status=req["status"]), 200
 

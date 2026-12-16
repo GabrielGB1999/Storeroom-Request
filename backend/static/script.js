@@ -1,8 +1,7 @@
 const API_URL = ""; // same origin: the backend serves this page
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const authHeaders = () => ({ 'X-Auth': storekeeperPass });
+const authHeaders = () => ({ 'X-Auth': encodeURIComponent(storekeeperPass) });
 let storekeeperPass = '';
-let lastStatus = null;
 let toolsArray = [];
 let currentWorkerReqId = null;
 let pollInterval = null;
@@ -115,16 +114,14 @@ async function checkWorkerStatus() {
         const resetBtn = document.getElementById('reset-worker-btn');
 
         if (res.status === 404) {
-            // Gone from the server: cleared after the call, or lost in a restart.
-            const done = lastStatus === 'ready';
-            statusMsg.innerText = done ? "ORDER RETIRED" : "REQUEST NOT FOUND, PLEASE SEND IT AGAIN";
-            statusMsg.style.color = done ? "green" : "red";
+            // Cleared by the storekeeper, or lost in a restart: we can't tell which.
+            statusMsg.innerText = "REQUEST CLOSED. If you did not get your tools, send it again.";
+            statusMsg.style.color = "#333";
             loader.style.display = 'none';
             resetBtn.classList.remove('hidden');
             clearInterval(pollInterval);
             localStorage.removeItem('reqId');
         } else if (data.status === 'ready') {
-            lastStatus = 'ready';
             statusMsg.innerText = "YOUR ORDER IS READY";
             statusMsg.style.color = "var(--secondary)";
         }
@@ -135,7 +132,6 @@ async function checkWorkerStatus() {
 
 function resetWorker() {
     currentWorkerReqId = null;
-    lastStatus = null;
     localStorage.removeItem('reqId');
     toolsArray = [];
     document.getElementById('w-name').value = '';
@@ -199,6 +195,13 @@ async function fetchRequests() {
     } catch (error) {
         console.error("Storekeeper fetch error:", error);
     }
+}
+
+async function clearAll() {
+    if (!confirm("Clear ALL requests?")) return;
+    const res = await fetch(`${API_URL}/clear_all`, { method: 'POST', headers: authHeaders() });
+    if (!res.ok) alert("Update failed, try again");
+    fetchRequests();
 }
 
 async function updateStatus(id, status) {

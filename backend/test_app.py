@@ -42,4 +42,26 @@ def test_bad_payload(c, bad):
 
 def test_survives_restart(c):
     rid = c.post("/submit_request", json=GOOD).json["id"]
-    assert rid in a.load()
+    a.db.clear()
+    a.db.update(a.load())  # what happens at startup
+    assert a.db[rid]["name"] == "Ann"
+
+
+def test_queue_cap(c, monkeypatch):
+    monkeypatch.setattr(a, "MAX_REQUESTS", 2)
+    codes = [c.post("/submit_request", json=GOOD).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+
+
+def test_non_ascii_password(c, monkeypatch):
+    monkeypatch.setattr(a, "PASSWORD", "contraseña")
+    ok = {"X-Auth": "contrase%C3%B1a"}  # what encodeURIComponent sends
+    assert c.get("/get_requests", headers=ok).status_code == 200
+    assert c.get("/get_requests", headers={"X-Auth": "contraseña"}).status_code == 401
+
+
+def test_clear_all(c):
+    c.post("/submit_request", json=GOOD)
+    assert c.post("/clear_all").status_code == 401
+    assert c.post("/clear_all", headers=AUTH).status_code == 200
+    assert c.get("/get_requests", headers=AUTH).json == []
