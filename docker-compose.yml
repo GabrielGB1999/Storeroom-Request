@@ -1,18 +1,14 @@
 services:
-  backend:
+  storeroom:
     build: ./backend
-    container_name: storeroom_backend
-    # Explicitly bind to all interfaces
+    container_name: storeroom
     ports:
-      - "0.0.0.0:6868:6868"
+      - "6868:6868"
+    environment:
+      STOREKEEPER_PASSWORD: ${STOREKEEPER_PASSWORD:?Set STOREKEEPER_PASSWORD in a .env file}
+    volumes:
+      - storeroom_data:/data
     restart: always
 
-  frontend:
-    build: ./frontend
-    container_name: storeroom_frontend
-    # Bind 6767 on host to 6767 inside container
-    ports:
-      - "0.0.0.0:6767:6767"
-    depends_on:
-      - backend
-    restart: always
+volumes:
+  storeroom_data:

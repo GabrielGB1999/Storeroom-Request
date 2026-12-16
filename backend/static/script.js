@@ -1,4 +1,8 @@
-const API_URL = "http://localhost:6868"; // Ensure this matches your backend port
+const API_URL = ""; // same origin: the backend serves this page
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const authHeaders = () => ({ 'X-Auth': storekeeperPass });
+let storekeeperPass = '';
+let lastStatus = null;
 let toolsArray = [];
 let currentWorkerReqId = null;
 let pollInterval = null;
@@ -31,7 +35,7 @@ function addTool() {
 
 function renderTools() {
     const list = document.getElementById('tool-list');
-    list.innerHTML = toolsArray.map(t => `<li>${t}</li>`).join('');
+    list.innerHTML = toolsArray.map(t => `<li>${esc(t)}</li>`).join('');
 }
 
 async function submitRequest() {
@@ -58,7 +62,7 @@ async function submitRequest() {
     const overlay = document.getElementById('worker-status-overlay');
     const statusMsg = document.getElementById('status-message');
     overlay.classList.remove('hidden');
-    statusMsg.innerText = "Enviando...";
+    statusMsg.innerText = "Sending...";
     statusMsg.style.color = "#333";
 
     try {
@@ -69,12 +73,18 @@ async function submitRequest() {
         });
 
         if (!response.ok) {
+            if (response.status === 400) {
+                overlay.classList.add('hidden');
+                alert("Invalid data: fields max 100 characters, up to 50 tools");
+                return;
+            }
             throw new Error(`Server error: ${response.status}`);
         }
 
         const data = await response.json();
         console.log("Request Success:", data);
         currentWorkerReqId = data.id;
+        localStorage.setItem('reqId', data.id);
 
         statusMsg.innerText = "Request Sent";
         statusMsg.style.color = "var(--primary)";
@@ -97,22 +107,26 @@ async function checkWorkerStatus() {
     if(!currentWorkerReqId) return;
     try {
         const res = await fetch(`${API_URL}/check_status/${currentWorkerReqId}`);
-        if (!res.ok) return;
+        if (!res.ok && res.status !== 404) return;
         const data = await res.json();
-        
+
         const statusMsg = document.getElementById('status-message');
         const loader = document.querySelector('.loader');
         const resetBtn = document.getElementById('reset-worker-btn');
 
-        if (data.status === 'ready') {
-            statusMsg.innerText = "YOUR ORDER IS READY";
-            statusMsg.style.color = "var(--secondary)"; 
-        } else if (data.status === 'fulfilled') {
-            statusMsg.innerText = "ORDER RETIRED";
-            statusMsg.style.color = "green";
+        if (res.status === 404) {
+            // Gone from the server: cleared after the call, or lost in a restart.
+            const done = lastStatus === 'ready';
+            statusMsg.innerText = done ? "ORDER RETIRED" : "REQUEST NOT FOUND, PLEASE SEND IT AGAIN";
+            statusMsg.style.color = done ? "green" : "red";
             loader.style.display = 'none';
             resetBtn.classList.remove('hidden');
             clearInterval(pollInterval);
+            localStorage.removeItem('reqId');
+        } else if (data.status === 'ready') {
+            lastStatus = 'ready';
+            statusMsg.innerText = "YOUR ORDER IS READY";
+            statusMsg.style.color = "var(--secondary)";
         }
     } catch (e) {
         console.log("Polling error", e);
@@ -121,6 +135,8 @@ async function checkWorkerStatus() {
 
 function resetWorker() {
     currentWorkerReqId = null;
+    lastStatus = null;
+    localStorage.removeItem('reqId');
     toolsArray = [];
     document.getElementById('w-name').value = '';
     document.getElementById('w-course').value = '';
@@ -133,45 +149,50 @@ function resetWorker() {
 }
 
 // --- Storekeeper Logic ---
-function loginStorekeeper() {
-    const pass = document.getElementById('sk-password').value;
-    if (pass === "admin123") { 
-        document.getElementById('login-section').classList.add('hidden');
-        document.getElementById('storekeeper-dashboard').classList.remove('hidden');
-        fetchRequests();
-        if (pollInterval) clearInterval(pollInterval);
-        pollInterval = setInterval(fetchRequests, 3000);
-    } else {
+async function loginStorekeeper() {
+    storekeeperPass = document.getElementById('sk-password').value;
+    try {
+        const res = await fetch(`${API_URL}/get_requests`, { headers: authHeaders() });
+        if (!res.ok) throw new Error("bad password");
+    } catch (e) {
         document.getElementById('login-error').innerText = "Invalid Password";
+        return;
     }
+    document.getElementById('login-error').innerText = "";
+    document.getElementById('login-section').classList.add('hidden');
+    document.getElementById('storekeeper-dashboard').classList.remove('hidden');
+    fetchRequests();
+    if (pollInterval) clearInterval(pollInterval);
+    pollInterval = setInterval(fetchRequests, 3000);
 }
 
 function logoutStorekeeper() {
     clearInterval(pollInterval);
     document.getElementById('sk-password').value = '';
+    storekeeperPass = '';
     showStorekeeperLogin();
 }
 
 async function fetchRequests() {
     try {
-        const res = await fetch(`${API_URL}/get_requests`);
+        const res = await fetch(`${API_URL}/get_requests`, { headers: authHeaders() });
         if (!res.ok) throw new Error("Failed to fetch");
         const requests = await res.json();
         const container = document.getElementById('requests-grid');
         
         container.innerHTML = requests.map(req => `
             <div class="req-box ${req.status === 'ready' ? 'ready' : ''}">
-                <h3>${req.name}</h3>
-                <p><strong>Course:</strong> ${req.course}</p>
-                <p><strong>Sup:</strong> ${req.supervisor}</p>
+                <h3>${esc(req.name)}</h3>
+                <p><strong>Course:</strong> ${esc(req.course)}</p>
+                <p><strong>Sup:</strong> ${esc(req.supervisor)}</p>
                 <hr>
-                <ul>${req.tools.map(t => `<li>${t}</li>`).join('')}</ul>
+                <ul>${req.tools.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
                 <div class="req-actions">
                     ${req.status === 'pending' 
-                    ? `<button class="btn-secondary" onclick="updateStatus('${req.id}', 'ready')">Call Worker</button>` 
+                    ? `<button class="btn-secondary" onclick="updateStatus('${esc(req.id)}', 'ready')">Call Worker</button>` 
                     : `<span style="color:var(--secondary); font-weight:bold; padding: 10px 0;">CALLED</span>`}
                     
-                    <button class="btn-danger" onclick="updateStatus('${req.id}', 'fulfilled')">Clear</button>
+                    <button class="btn-danger" onclick="updateStatus('${esc(req.id)}', 'fulfilled')">Clear</button>
                 </div>
             </div>
         `).join('');
@@ -182,13 +203,23 @@ async function fetchRequests() {
 
 async function updateStatus(id, status) {
     try {
-        await fetch(`${API_URL}/update_status`, {
+        const res = await fetch(`${API_URL}/update_status`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders() },
             body: JSON.stringify({ id, status })
         });
-        fetchRequests(); 
+        if (!res.ok && res.status !== 404) alert("Update failed, try again");
+        fetchRequests();
     } catch (e) {
         console.error("Update status error:", e);
     }
+}
+
+// Resume after a page reload (phones often reload the tab)
+const savedReqId = localStorage.getItem('reqId');
+if (savedReqId) {
+    currentWorkerReqId = savedReqId;
+    document.getElementById('worker-status-overlay').classList.remove('hidden');
+    document.getElementById('status-message').innerText = "Request Sent";
+    pollInterval = setInterval(checkWorkerStatus, 2000);
 }
